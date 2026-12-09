@@ -1,8 +1,8 @@
 // My Reading Bank: library, sources, review and settings. Same file runs in the extension and on the web.
 import { Bank } from "./lib/sheets.js";
 import { makeTokenGetter, signIn, signOut, captureRedirect, hasClientId, setClientId, rememberEmail, isExtension, SignInNeeded } from "./lib/auth.js";
-import { resolveReview, mergeSeries, findDuplicates, addFromHistory, renameInHistory } from "./lib/merge.js";
-import { STATUSES, faviconFor, nowIso, norm, KINDS, KIND_LABEL, kindOf } from "./lib/util.js";
+import { resolveReview, mergeSeries, findDuplicates, addFromHistory, renameInHistory, lookupSeries, saveSingle, logHistory, mergeImport } from "./lib/merge.js";
+import { STATUSES, faviconFor, nowIso, norm, KINDS, KIND_LABEL, kindOf, hostOf, kindFromHost } from "./lib/util.js";
 import { CONFIG } from "./config.js";
 
 const $ = id => document.getElementById(id);
@@ -57,6 +57,12 @@ function showApp() {
   $("app").hidden = false;
   $("sheetLink").href = bank.url();
   $("extTools").hidden = !isExtension;
+  const bm = CONFIG.appUrl ? "javascript:(()=>{const a='" + CONFIG.appUrl + "';const s=document.createElement('script');s.src=a+'grab.js?v='+Date.now();s.onerror=()=>{location.href=a+'#add&d='+encodeURIComponent(JSON.stringify({url:location.href,pageTitle:document.title}))};document.body.appendChild(s)})()" : "";
+  $("bmCode").value = bm;
+  const bm2 = CONFIG.appUrl ? "javascript:(()=>{const a='" + CONFIG.appUrl + "';const s=document.createElement('script');s.src=a+'grab-list.js?v='+Date.now();s.onerror=()=>{location.href=a+'#addlist&blocked=1'};document.body.appendChild(s)})()" : "";
+  $("bmCode2").value = bm2;
+  $("bmCopy2").onclick = async () => { try { await navigator.clipboard.writeText(bm2); $("bmCopy2").textContent = "Copied ✓"; } catch { $("bmCode2").select(); } };
+  $("bmCopy").onclick = async () => { try { await navigator.clipboard.writeText(bm); $("bmCopy").textContent = "Copied ✓"; } catch { $("bmCode").select(); } };
   $("phoneNote").innerHTML = CONFIG.appUrl
     ? `Open <a href="${esc(CONFIG.appUrl)}" target="_blank" rel="noopener">${esc(CONFIG.appUrl)}</a> in Safari, sign in, then tap Share → <b>Add to Home Screen</b>.`
     : "The phone link appears here once the app is hosted (setup step 6).";
@@ -106,6 +112,8 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) refr
 // ---------------------------------------------------------------- routing
 function route() {
   const r = (location.hash.slice(1) || "library").split(/[?&]/)[0];
+  if ((location.hash || "").startsWith("#addlist")) { const h = location.hash; history.replaceState(null, "", location.pathname + "#library"); setTimeout(() => openAddList(h), 0); }
+  else if ((location.hash || "").startsWith("#add")) { const h = location.hash; history.replaceState(null, "", location.pathname + "#library"); setTimeout(() => openAdd(h), 0); }
   const views = ["library", "history", "sources", "review", "settings"];
   const name = views.includes(r) ? r : "library";
   for (const v of views) $("v-" + v).hidden = v !== name;
@@ -391,6 +399,162 @@ $("historyList").addEventListener("click", async e => {
     commit(s => { renameInHistory(s, h.id, name); }, "Name fixed");
   }
 });
+
+// ---------------------------------------------------------------- "Save to my bank" (phone bookmark)
+const keyOf = t => String(t || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "");
+const CH_RE = /(?:chapter|chap\.?|ch\.?|episode|ep\.?)\s*#?\s*(\d+(?:\.\d+)?)/i;
+// Backup when a site blocked the page reader: work out series + chapter from the page title alone.
+function fromPageTitle(raw, host) {
+  const site = keyOf((host || "").split(".").slice(-2, -1)[0]);
+  const segs = String(raw || "").split(/\s+[|–—-]\s+|\s*[|»›]\s*/).map(x => x.trim()).filter(Boolean);
+  const m = String(raw || "").match(CH_RE);
+  const clean = t => t.replace(/^(read|watch)\s+/i, "").replace(/\s+(?:(?:manga|manhwa|manhua|webtoon|comic)\s+)?(?:online|for free|raw|english)\b.*$/i, "").replace(/\s*[,:–—-]\s*$/, "").trim();
+  const at = segs.findIndex(x => CH_RE.test(x));
+  const cands = [];
+  if (at >= 0) { cands.push(clean(segs[at].split(CH_RE)[0])); if (at > 0) cands.push(clean(segs[at - 1])); }
+  cands.push(...segs.map(clean));
+  const title = cands.find(t => t && t.length > 1 && !/^(manga|manhwa|manhua|webtoon|comic|read|home|chapter)$/i.test(t) && !(site && keyOf(t).includes(site))) || "";
+  return { title, chapter: m ? Number(m[1]) : null };
+}
+async function anilistSearch(q) {
+  try {
+    const r = await fetch("https://graphql.anilist.co", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ query: `query($q:String){Page(perPage:8){media(search:$q,type:MANGA){id idMal chapters format startDate{year} coverImage{large} title{romaji english} synonyms}}}`, variables: { q } }) });
+    const j = await r.json();
+    return (j.data?.Page?.media || []).map(m => ({ kind: m.format === "NOVEL" ? "Novel" : "Manga", title: m.title.english || m.title.romaji,
+      names: [m.title.english, m.title.romaji, ...(m.synonyms || [])].filter(Boolean), cover: m.coverImage?.large || "", total: m.chapters || null,
+      year: m.startDate?.year || "", type: (m.format || "").replace("_", " ").toLowerCase(), ids: { anilistId: String(m.id), ...(m.idMal ? { malId: String(m.idMal) } : {}) } }));
+  } catch { return []; }
+}
+function applyHit(info, r, keepTitle) {
+  if (!keepTitle) { if (info.title && keyOf(info.title) !== keyOf(r.title)) info.altTitles = [...(info.altTitles || []), info.title]; info.title = r.title; }
+  info.altTitles = [...new Set([...(info.altTitles || []), ...r.names])].filter(n => keyOf(n) !== keyOf(info.title));
+  Object.assign(info, r.ids);
+  if (r.cover) info.cover = r.cover;
+  if (r.total && (!info.total || r.total > info.total)) info.total = r.total;
+  if (r.kind) info.kind = r.kind;
+}
+async function openAdd(hash) {
+  let d = {};
+  try { d = JSON.parse(decodeURIComponent((hash.match(/[&?]d=(.*)$/) || [])[1] || "{}")); } catch {}
+  const host = d.host || hostOf(d.url);
+  const info = { ...d, host };
+  if (!info.title || info.chapter == null) {
+    const g = fromPageTitle(d.pageTitle, host);
+    info.title = info.title || g.title;
+    if (info.chapter == null) info.chapter = g.chapter;
+  }
+  const src = state.sources.find(x => x.host === host);
+  info.kind = info.kind || src?.kind || kindFromHost(host) || "";
+  if (info.title && !info.anilistId) {
+    const want = new Set([info.title, ...(info.altTitles || [])].map(keyOf));
+    const hit = (await anilistSearch(info.title)).find(r => (!info.kind || r.kind === info.kind) && r.names.some(n => want.has(keyOf(n))));
+    if (hit) applyHit(info, hit, true);
+  }
+  paintAdd(info);
+}
+function paintAdd(info, keep) {
+  const look = lookupSeries(state, info), s = look.series;
+  const chapterHere = info.chapter ?? null;
+  const prog = keep?.prog ?? chapterHere ?? (s ? s.progress : look.lastChapter ?? 0);
+  const status = keep?.status ?? (s ? (chapterHere && ["Plan to Read", "On Hold", "Dropped"].includes(s.status) ? "Reading" : s.status) : (prog > 0 ? "Reading" : "Plan to Read"));
+  const kind = keep?.kind ?? ((s && s.kind) || info.kind || "Manga");
+  const linked = [info.anilistId && "AniList", info.malId && "MyAnimeList", info.muId && "MangaUpdates"].filter(Boolean);
+  const match = look.match === "exact" ? `<div class="match">Already in your bank as <b>${esc(s.title)}</b> · Ch. ${esc(s.progress ?? 0)}${s.total ? " / " + esc(s.total) : ""} · ${esc(s.status)}</div>`
+    : look.match === "maybe" ? `<div class="match">Might already be in your bank as <b>${esc(s.title)}</b> (Ch. ${esc(s.progress ?? 0)}).
+        <label class="radio"><input type="radio" name="tgt" value="${esc(s.id)}" checked> Same series: update it</label>
+        <label class="radio"><input type="radio" name="tgt" value=""> Different series: add as new</label></div>` : "";
+  $("sheetBody").innerHTML = `
+    <div class="dhead"><h2>Save to my bank</h2><button class="x" id="aClose" aria-label="Close">✕</button></div>
+    <div class="detail">
+      <div>${coverHtml({ title: info.title || "?", cover: info.cover || s?.cover })}</div></div>
+      <div>
+        <label class="field">Title<span class="stepper"><input id="aTitle" value="${esc(info.title || "")}"><button class="btn" id="aFind" type="button">Search</button></span></label>
+        <p class="muted">${info.altTitles?.length ? "Also known as: " + esc(info.altTitles.slice(0, 3).join(" · ")) : ""}</p>
+        <p class="muted">${esc(info.host || "")}${chapterHere != null ? " · on chapter " + esc(chapterHere) : ""}</p>
+      </div>
+      <div class="full">
+        <div id="aSearch" hidden><div class="stepper"><input id="aQ" placeholder="Search by name"><button class="btn" id="aGo" type="button">Go</button></div><div id="aResults" class="slist" style="max-height:40vh;overflow:auto"></div></div>
+        ${match}
+        <div class="two">
+          <label class="field">Type<select id="aKind">${KINDS.map(k => `<option value="${k}" ${kind === k ? "selected" : ""}>${k === "Manga" ? "Manga / webtoon" : k}</option>`).join("")}</select></label>
+          <label class="field">Status<select id="aStatus">${allStatuses().map(st => `<option ${st === status ? "selected" : ""}>${esc(st)}</option>`).join("")}</select></label>
+          <label class="field">Chapters read<input id="aProg" type="number" min="0" step="any" inputmode="decimal" value="${esc(prog ?? 0)}"></label>
+          <label class="field">Total chapters<input id="aTotal" type="number" min="0" step="any" inputmode="decimal" value="${esc(info.total || s?.total || "")}" placeholder="unknown"></label>
+        </div>
+        <p class="muted">${linked.length ? "✓ Matched to " + esc(linked.join(", ")) : "Not matched to a database. If the title looks wrong, tap Search."}</p>
+        <div class="row end"><button class="btn" id="aHist">Just add to Continue reading</button><button class="btn primary" id="aSave">${look.match === "exact" ? "Update in my bank" : "Save to my bank"}</button></div>
+      </div>
+    </div>`;
+  $("sheet").hidden = false;
+  const current = () => ({ prog: $("aProg").value, status: $("aStatus").value, kind: $("aKind").value });
+  $("aClose").onclick = closeSheet;
+  $("aProg").oninput = () => { if (Number($("aProg").value) > 0 && $("aStatus").value === "Plan to Read") $("aStatus").value = "Reading"; };
+  const runSearch = async () => {
+    const q = $("aQ").value.trim(); if (!q) return;
+    $("aResults").innerHTML = `<p class="muted">Searching…</p>`;
+    const res = await anilistSearch(q);
+    $("aResults").innerHTML = res.length ? res.map((r, i) => `<button class="s btn" data-i="${i}" style="justify-content:flex-start;text-align:left"><b>${esc(r.title)}</b><span class="muted">${esc([r.type, r.year].filter(Boolean).join(" · "))}</span></button>`).join("") : `<p class="muted">Nothing found.</p>`;
+    $("aResults").onclick = e => { const b = e.target.closest("[data-i]"); if (!b) return; const k = current(); applyHit(info, res[Number(b.dataset.i)]); paintAdd(info, { ...k, kind: info.kind || k.kind }); };
+  };
+  $("aFind").onclick = () => { $("aSearch").hidden = !$("aSearch").hidden; $("aQ").value = $("aTitle").value; if (!$("aSearch").hidden) runSearch(); };
+  $("aGo").onclick = runSearch;
+  const ev = () => ({ host: info.host, title: $("aTitle").value.trim() || info.title, chapter: Number($("aProg").value || 0), url: info.url, cover: info.cover, seriesKey: info.seriesKey || "" });
+  $("aHist").onclick = () => {
+    const e = ev(); if (!e.title) return;
+    closeSheet();
+    commit(st => { const m = lookupSeries(st, { ...info, title: e.title }); logHistory(st, e, m.match === "exact" ? "saved" : "not saved", m.match === "exact" ? m.series.id : ""); }, "Added to Continue reading");
+  };
+  $("aSave").onclick = () => {
+    const title = $("aTitle").value.trim(); if (!title) { $("aTitle").focus(); return; }
+    const target = look.match === "exact" ? s.id : look.match === "maybe" ? (document.querySelector('input[name="tgt"]:checked')?.value || "") : "";
+    const payload = { ...info, title, kind: $("aKind").value, status: $("aStatus").value, progress: Number($("aProg").value || 0),
+      total: $("aTotal").value === "" ? null : Number($("aTotal").value), altTitles: info.title && info.title !== title ? [...(info.altTitles || []), info.title] : info.altTitles };
+    const e = ev();
+    closeSheet();
+    commit(st => {
+      const r = saveSingle(st, payload, info.host, target);
+      logHistory(st, { ...e, title }, r.result === "added" ? "added" : "saved", r.id);
+    }, look.match === "exact" ? "Updated in your bank" : "Saved to your bank");
+  };
+}
+
+// ---------------------------------------------------------------- "Save my list to my bank" (phone bookmark)
+async function openAddList(hash) {
+  if (/blocked=1/.test(hash)) { toast("That site blocks bookmarks. Use the extension on your computer for it."); return; }
+  let payload = null;
+  const m = hash.match(/[&?]d=(.*)$/);
+  if (m) { try { payload = JSON.parse(decodeURIComponent(m[1])); } catch {} }
+  else if (window.opener) {
+    payload = await new Promise(res => {
+      const t = setTimeout(() => res(null), 20000);
+      window.addEventListener("message", e => { if (e.data?.type === "rlb-list" && e.data.payload?.items) { clearTimeout(t); res(e.data.payload); } });
+      try { window.opener.postMessage({ type: "rlb-ready" }, "*"); } catch { clearTimeout(t); res(null); }
+    });
+  }
+  if (!payload?.items?.length) { toast("No list arrived. Go back to the site and tap the bookmark again."); return; }
+  const items = payload.items.filter(i => i && i.title);
+  $("sheetBody").innerHTML = `
+    <div class="dhead"><h2>Import ${items.length} titles</h2><button class="x" id="lClose" aria-label="Close">✕</button></div>
+    <p class="muted">From ${esc(payload.host || "a site")}. New titles are added. Titles already in your bank with different numbers go to Review, so nothing is overwritten without your Yes.</p>
+    <div class="slist" style="max-height:45vh;overflow:auto">${items.slice(0, 80).map(i => `<div class="s"><b>${esc(i.title)}</b><span class="muted">${i.progress != null ? "Ch. " + esc(i.progress) : ""}</span></div>`).join("")}</div>
+    <label class="field">These titles are<select id="lKind"><option value="">Detect</option>${KINDS.map(k => `<option value="${k}">${k === "Manga" ? "Manga & webtoons" : k + "s"}</option>`).join("")}</select></label>
+    <div class="row end"><button class="btn" id="lCancel">Cancel</button><button class="btn primary" id="lGo">Import into my bank</button></div>`;
+  $("sheet").hidden = false;
+  $("lClose").onclick = $("lCancel").onclick = closeSheet;
+  $("lGo").onclick = () => {
+    const k = $("lKind").value;
+    const list = items.map(i => (k ? { ...i, kind: k } : i));
+    let sum = null;
+    closeSheet();
+    commit(st => { sum = mergeImport(st, list, payload.host || "unknown"); }).then(() => {
+      if (!sum) return;
+      const ask = sum.toReview + sum.maybeSame;
+      toast(`${sum.added} added · ${sum.unchanged} unchanged${ask ? ` · ${ask} to review` : ""}`);
+      if (ask) location.hash = "review";
+    });
+  };
+}
 
 // ---------------------------------------------------------------- sources
 function renderSources() {

@@ -194,3 +194,8 @@ nav a.on{background:var(--soft);color:var(--brand)}
 .kind.on{color:var(--brand);border-bottom-color:var(--brand)}
 .kind.on i{background:var(--brand);color:#fff}
 .ktag{position:absolute;right:6px;top:6px;z-index:2;font-size:10px;font-weight:800;background:#111a;color:#fff;border-radius:999px;padding:1px 6px;backdrop-filter:blur(4px)}
+.match{background:var(--soft);border-radius:10px;padding:8px 10px;font-size:13.5px;margin:8px 0}
+.match .radio{display:flex;gap:8px;align-items:center;margin-top:6px}
+.steps{padding-left:18px;margin:10px 0 0}
+.steps li{margin:4px 0}
+.two .field{margin:6px 0}

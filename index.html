@@ -127,6 +127,22 @@
         <p class="muted" id="phoneNote"></p>
       </div>
       <div class="card">
+        <h3>Save from your phone</h3>
+        <p class="muted">Two bookmarks for Safari (or any phone browser):</p>
+        <p><b>Save to my bank</b>: saves the series or chapter you're on.</p>
+        <textarea id="bmCode" rows="2" readonly style="width:100%;font-size:12px"></textarea>
+        <div class="row" style="margin:6px 0 12px"><button id="bmCopy" class="btn primary">Copy code</button></div>
+        <p><b>Save my list to my bank</b>: on your bookmarks/list page, saves every title (all pages).</p>
+        <textarea id="bmCode2" rows="2" readonly style="width:100%;font-size:12px"></textarea>
+        <div class="row" style="margin-top:6px"><button id="bmCopy2" class="btn primary">Copy code</button></div>
+        <ol class="muted steps">
+          <li>On your phone, tap <b>Copy code</b> for the bookmark you're adding.</li>
+          <li>In Safari, open any page and tap <b>Share → Add Bookmark</b>. Give it the name above, then <b>Save</b>.</li>
+          <li>Open <b>Bookmarks</b>, tap <b>Edit</b>, tap that bookmark, clear its address and paste the code. Tap <b>Done</b>.</li>
+          <li>Repeat for the second bookmark. To use one, open Bookmarks on a site and tap it.</li>
+        </ol>
+      </div>
+      <div class="card">
         <h3>Statuses</h3>
         <p class="muted">Built-in: Reading, Plan to Read, Completed, On Hold, Dropped, Re-reading. Add your own:</p>
         <div id="customStatuses" class="tags"></div>
