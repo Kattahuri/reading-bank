@@ -1,0 +1,13 @@
+{
+  "name": "My Reading Bank",
+  "short_name": "My Bank",
+  "start_url": "./#library",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0f0e15",
+  "theme_color": "#5b3df5",
+  "icons": [
+    { "src": "icons/icon128.png", "sizes": "128x128", "type": "image/png" },
+    { "src": "icons/icon512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
