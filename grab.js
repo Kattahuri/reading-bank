@@ -533,7 +533,8 @@ try {
   const X = window.__rlbExtract;
   const info = X.detectSeries();
   const ch = readChapter();
-  if (ch) { info.title = ch.title || info.title; info.chapter = ch.chapter; info.seriesKey = ch.seriesKey; info.altTitles = []; if (ch.kind) info.kind = ch.kind; }
+  // On a chapter page the visible "chapters" are just previous/next, so the total isn't taken from it.
+  if (ch) { info.title = ch.title || info.title; info.chapter = ch.chapter; info.seriesKey = ch.seriesKey; info.altTitles = []; info.total = null; if (ch.kind) info.kind = ch.kind; }
   info.pageTitle = document.title;
   info.host = location.hostname.replace(/^www\./, "");
   info.url = location.href;
